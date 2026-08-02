@@ -1,0 +1,7 @@
+{
+  "include": ["kimi3", "tests", "scripts"],
+  "extraPaths": ["."],
+  "pythonVersion": "3.10",
+  "typeCheckingMode": "basic",
+  "reportMissingImports": "warning"
+}

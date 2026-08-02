@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kimi3"
+version = "0.1.0"
+description = "From-scratch implementation of the Kimi K3 architecture (arXiv:2607.24653v1)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "AGPL-3.0-or-later"
+authors = [{ name = "Tim Rots" }]
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.24",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+triton = ["triton>=3.0"]
+vision = ["pillow>=10.0"]
+hf = ["tokenizers>=0.19", "datasets>=2.19"]
+dev = ["pytest>=8.0", "pytest-timeout>=2.3"]
+
+[tool.setuptools.packages.find]
+include = ["kimi3*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+markers = [
+    "slow: long-running tests",
+    "cuda: requires a CUDA device",
+    "triton: requires triton",
+    "dist: requires torchrun / multiple processes",
+]
