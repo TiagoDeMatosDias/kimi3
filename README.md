@@ -70,6 +70,11 @@ Five runnable demos are in `demos/`, including a trained 19.8M model generating
 Python and a side-by-side comparison of models trained on real versus synthetic
 data. See `demos/README.md`.
 
+Raw-text preprocessing uses exact SHA-256 deduplication and an incremental
+per-file cache by default. The cache lives under the configured `out_dir`; use
+`--dedupe fuzzy` when near-duplicate filtering is needed, or `--no-cache` to
+disable reuse.
+
 ## Results
 
 The nano model trains from a loss of 8.13 to 0.32 in 400 steps on synthetic
@@ -135,8 +140,9 @@ cache-based AttnRes pipeline communication.
 
 **These are verified components, not an assembled distributed trainer.** Each is
 tested against a single-process reference, and KCP and P2P Muon run under real
-`torchrun` processes. However, `kimi3/train/pretrain.py` is single-process and
-imports nothing from `kimi3/parallel/`.
+`torchrun` processes. The model training loop remains single-process, while raw
+text preprocessing can use up to four worker processes by default; pass
+`--workers 1` to disable it or `--workers N` to tune it.
 
 Two components are accounting rather than transport:
 

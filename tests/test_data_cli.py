@@ -57,6 +57,41 @@ def test_text_dir_is_reachable_from_build_dataset(tmp_path):
     assert len(ds) > 0
 
 
+def test_parallel_text_dir_preprocessing_matches_serial(tmp_path):
+    for i in range(8):
+        body = " ".join(
+            f"parallel document {i} sentence {j} with unicode café and résumé."
+            for j in range(32)
+        )
+        (tmp_path / f"doc{i:03d}.txt").write_text(body, encoding="utf-8")
+
+    serial = build_dataset(cfg(), text_dirs=(str(tmp_path),), workers=1)
+    parallel = build_dataset(cfg(), text_dirs=(str(tmp_path),), workers=2)
+    assert torch.equal(parallel.input_ids, serial.input_ids)
+    assert torch.equal(parallel.labels, serial.labels)
+    assert torch.equal(parallel.doc_ids, serial.doc_ids)
+
+
+def test_text_preprocessing_cache_is_reusable(tmp_path):
+    for i in range(8):
+        body = " ".join(f"cached document {i} sentence {j} of the corpus." for j in range(32))
+        (tmp_path / f"doc{i:03d}.txt").write_text(body)
+    cache = tmp_path / "cache"
+
+    first = build_dataset(
+        cfg(), text_dirs=(str(tmp_path),), workers=1,
+        dedupe_mode="exact", cache_dir=cache,
+    )
+    second = build_dataset(
+        cfg(), text_dirs=(str(tmp_path),), workers=1,
+        dedupe_mode="exact", cache_dir=cache,
+    )
+    assert torch.equal(first.input_ids, second.input_ids)
+    assert torch.equal(first.labels, second.labels)
+    assert torch.equal(first.doc_ids, second.doc_ids)
+    assert len(list(cache.rglob("manifest.json"))) == 1
+
+
 def test_command_line_sources_override_the_config(tmp_path):
     """A config naming a directory must not silently win over an explicit flag."""
     import dataclasses

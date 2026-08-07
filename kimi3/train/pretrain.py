@@ -18,6 +18,7 @@ import torch
 
 from kimi3.config import Kimi3Config, count_params, load_config
 from kimi3.data.packing import PackedDataset
+from kimi3.data.preprocess import parallel_text_token_lists, resolve_preprocess_workers
 from kimi3.data.sources import (
     JsonlSource,
     Source,
@@ -40,31 +41,58 @@ def build_dataset(
     jsonl_paths: tuple[str, ...] = (),
     shards: str | None = None,
     text_key: str = "text",
+    workers: int = 1,
+    dedupe_mode: str = "fuzzy",
+    cache_dir: str | Path | None = None,
 ) -> PackedDataset:
     """Resolve a training set, most explicit source first.
 
     Pre-packed shards skip tokenisation and packing entirely; they arrive with
     their own ``docids``, so document isolation is carried across the handoff
     rather than reconstructed here.
+
+    When the resolved sources are text directories only, the optimized path
+    moves file reading, filtering, and tokenisation into worker processes and
+    can reuse a per-file cache.  ``workers=1`` retains the serial path unless a
+    cache or non-default dedupe mode requests the optimized local path.
     """
+    if workers < 1:
+        raise ValueError("workers must be at least 1")
     if shards is not None:
         dataset = PackedDataset.from_shards(shards, seed=cfg.train.data.seed)
         if dataset.seq_len != cfg.train.data.seq_len:
             dataset = dataset.resize(cfg.train.data.seq_len)
         return dataset
 
+    resolved_text_dirs = tuple(text_dirs) if text_dirs else tuple(cfg.train.data.sources)
+    use_text_preprocess = (
+        bool(resolved_text_dirs)
+        and not jsonl_paths
+        and (workers > 1 or cache_dir is not None or dedupe_mode != "fuzzy")
+    )
     tokenizer = build_tokenizer(cfg.train.data, cfg.model.vocab_size)
-    sources: list[Source] = [TextDirectorySource(p) for p in text_dirs]
-    sources += [JsonlSource(p, text_key=text_key) for p in jsonl_paths]
-    if not sources:
-        sources = [TextDirectorySource(p) for p in cfg.train.data.sources]
-    if not sources:
-        sources = [SyntheticSource(n_docs=n_docs, seed=cfg.train.data.seed)]
 
-    token_lists = [
-        tokenizer.encode(doc.text, add_bos=True, add_eos=True)
-        for doc in iter_documents(sources)
-    ]
+    if use_text_preprocess:
+        token_lists = parallel_text_token_lists(
+            resolved_text_dirs,
+            data_cfg=cfg.train.data,
+            vocab_size=cfg.model.vocab_size,
+            workers=workers,
+            cache_dir=cache_dir,
+            dedupe_mode=dedupe_mode,
+        )
+    else:
+        sources: list[Source] = [TextDirectorySource(p) for p in text_dirs]
+        sources += [JsonlSource(p, text_key=text_key) for p in jsonl_paths]
+        if not sources:
+            sources = [TextDirectorySource(p) for p in cfg.train.data.sources]
+        if not sources:
+            sources = [SyntheticSource(n_docs=n_docs, seed=cfg.train.data.seed)]
+
+        token_lists = (
+            tokenizer.encode(doc.text, add_bos=True, add_eos=True)
+            for doc in iter_documents(sources)
+        )
     return PackedDataset(
         token_lists,
         cfg.train.data.seq_len,
@@ -128,6 +156,28 @@ def main() -> int:
     ap.add_argument("--seq-len", type=int, default=None)
     ap.add_argument("--batch", type=int, default=None)
     ap.add_argument("--threads", type=int, default=None)
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="parallel raw-text preprocessing workers (default: up to 4; use 1 to disable)",
+    )
+    ap.add_argument(
+        "--dedupe",
+        choices=("none", "exact", "fuzzy"),
+        default="exact",
+        help="raw-text deduplication mode (default: exact; fuzzy uses compact sketches)",
+    )
+    ap.add_argument(
+        "--cache-dir",
+        default=None,
+        help="preprocessing cache root (default: <out_dir>/preprocess-cache)",
+    )
+    ap.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="disable incremental raw-text preprocessing cache",
+    )
     ap.add_argument("--no-checkpointing", action="store_true")
     ap.add_argument("--no-curriculum", action="store_true")
     ap.add_argument(
@@ -143,12 +193,19 @@ def main() -> int:
     cfg = load_config(args.config)
     cfg = _apply_overrides(cfg, args)
     steps = args.steps or cfg.train.steps
+    preprocess_workers = resolve_preprocess_workers(args.workers)
+    cache_dir = None if args.no_cache else (args.cache_dir or str(Path(cfg.train.out_dir) / "preprocess-cache"))
 
     device = torch.device(args.device) if args.device else resolve_device(cfg.train.device)
     pc = count_params(cfg)
     print(f"config {cfg.name}: {pc.total / 1e6:.1f}M params, "
           f"{pc.activated / 1e6:.1f}M activated, device {device}")
 
+    if args.shards is None:
+        print(
+            f"preprocessing workers: {preprocess_workers}; dedupe: {args.dedupe}; "
+            f"cache: {cache_dir or 'disabled'}"
+        )
     dataset = build_dataset(
         cfg,
         n_docs=args.docs,
@@ -156,6 +213,9 @@ def main() -> int:
         jsonl_paths=tuple(args.jsonl),
         shards=args.shards,
         text_key=args.text_key,
+        workers=preprocess_workers,
+        dedupe_mode=args.dedupe,
+        cache_dir=cache_dir,
     )
     origin = (
         f"shards {args.shards}" if args.shards

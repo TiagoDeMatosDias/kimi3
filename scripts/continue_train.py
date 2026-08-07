@@ -35,6 +35,7 @@ import torch
 
 from kimi3.config import Kimi3Config, load_config
 from kimi3.data.curriculum import ContextCurriculum
+from kimi3.data.preprocess import resolve_preprocess_workers
 from kimi3.model import Kimi3ForCausalLM
 from kimi3.optim.schedules import lr_lambda_for
 from kimi3.train.loop import Trainer, resolve_device
@@ -67,6 +68,28 @@ def main() -> int:
     ap.add_argument("--device", default=None)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--threads", type=int, default=None)
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="parallel raw-text preprocessing workers (default: up to 4; use 1 to disable)",
+    )
+    ap.add_argument(
+        "--dedupe",
+        choices=("none", "exact", "fuzzy"),
+        default="exact",
+        help="raw-text deduplication mode (default: exact; fuzzy uses compact sketches)",
+    )
+    ap.add_argument(
+        "--cache-dir",
+        default=None,
+        help="preprocessing cache root (default: <out_dir>/preprocess-cache)",
+    )
+    ap.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="disable incremental raw-text preprocessing cache",
+    )
     ap.add_argument("--seq-len", type=int, default=None)
     ap.add_argument("--batch", type=int, default=None)
     ap.add_argument("--no-checkpointing", action="store_true")
@@ -81,7 +104,14 @@ def main() -> int:
     cfg = load_config(args.config)
     cfg = _apply_overrides(cfg, args)
     additional = args.steps or cfg.train.steps
+    preprocess_workers = resolve_preprocess_workers(args.workers)
+    cache_dir = None if args.no_cache else (args.cache_dir or str(Path(cfg.train.out_dir) / "preprocess-cache"))
 
+    if args.shards is None:
+        print(
+            f"preprocessing workers: {preprocess_workers}; dedupe: {args.dedupe}; "
+            f"cache: {cache_dir or 'disabled'}"
+        )
     dataset = build_dataset(
         cfg,
         n_docs=args.docs,
@@ -89,6 +119,9 @@ def main() -> int:
         jsonl_paths=tuple(args.jsonl),
         shards=args.shards,
         text_key=args.text_key,
+        workers=preprocess_workers,
+        dedupe_mode=args.dedupe,
+        cache_dir=cache_dir,
     )
     origin = (
         f"shards {args.shards}" if args.shards

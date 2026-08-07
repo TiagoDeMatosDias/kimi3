@@ -100,12 +100,30 @@ class PackedDataset:
     ):
         self.seq_len = seq_len
         self.pad_id = pad_id
-        packed = list(pack_documents(token_lists, seq_len, pad_id=pad_id))
-        if not packed:
+        # Convert bounded chunks instead of retaining every Python list until
+        # the final tensors are built.  This matters for multi-GB corpora.
+        id_chunks: list[Tensor] = []
+        doc_chunks: list[Tensor] = []
+        pending_ids: list[list[int]] = []
+        pending_docs: list[list[int]] = []
+        chunk_sequences = 256
+        for ids, _labels, docs in pack_documents(token_lists, seq_len, pad_id=pad_id):
+            pending_ids.append(ids)
+            pending_docs.append(docs)
+            if len(pending_ids) >= chunk_sequences:
+                id_chunks.append(torch.tensor(pending_ids, dtype=torch.long))
+                doc_chunks.append(torch.tensor(pending_docs, dtype=torch.long))
+                pending_ids, pending_docs = [], []
+        if pending_ids:
+            id_chunks.append(torch.tensor(pending_ids, dtype=torch.long))
+            doc_chunks.append(torch.tensor(pending_docs, dtype=torch.long))
+        if not id_chunks:
             raise ValueError("no full sequences could be packed; add data or shorten seq_len")
-        self.input_ids = torch.tensor([p[0] for p in packed], dtype=torch.long)
-        self.labels = torch.tensor([p[1] for p in packed], dtype=torch.long)
-        self.doc_ids = torch.tensor([p[2] for p in packed], dtype=torch.long)
+        self.input_ids = id_chunks[0] if len(id_chunks) == 1 else torch.cat(id_chunks)
+        # Training uses drop_last=True here, so labels are exactly the input
+        # tokens.  Sharing the storage avoids a second corpus-sized tensor.
+        self.labels = self.input_ids
+        self.doc_ids = doc_chunks[0] if len(doc_chunks) == 1 else torch.cat(doc_chunks)
         self.generator = torch.Generator().manual_seed(seed)
 
     def __len__(self) -> int:
@@ -155,7 +173,7 @@ class PackedDataset:
         out.seq_len = int(manifest["seq_len"])
         out.pad_id = int(manifest.get("pad_id", 256))
         out.input_ids = torch.from_numpy(tokens.astype("int64"))
-        out.labels = out.input_ids.clone()
+        out.labels = out.input_ids
         out.doc_ids = torch.from_numpy(docids.astype("int64"))
         out.generator = torch.Generator().manual_seed(seed)
         out.manifest = manifest

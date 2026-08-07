@@ -51,15 +51,26 @@ class ByteTokenizer:
         self.bos_id = self.specials["<bos>"]
         self.eos_id = self.specials["<eos>"]
         self._by_id = {v: k for k, v in self.specials.items()}
+        self._special_keys = tuple(sorted(self.specials, key=len, reverse=True))
 
     def encode(self, text: str, *, add_bos: bool = False, add_eos: bool = False) -> list[int]:
+        # Ordinary corpus text almost never contains XTML spellings.  Encoding
+        # the whole string in one C-level operation avoids a Python loop over
+        # every Unicode character while preserving the exact byte-level output.
+        if not any(key in text for key in self._special_keys):
+            ids = list(text.encode("utf-8"))
+            if add_bos:
+                ids.insert(0, self.bos_id)
+            if add_eos:
+                ids.append(self.eos_id)
+            return ids
+
         ids: list[int] = [self.bos_id] if add_bos else []
         i = 0
         # Longest-match the literal special-token spellings so serialized XTML
         # round-trips to single tokens.
-        keys = sorted(self.specials, key=len, reverse=True)
         while i < len(text):
-            for key in keys:
+            for key in self._special_keys:
                 if key.startswith("<") or key.startswith("["):
                     if text.startswith(key, i):
                         ids.append(self.specials[key])
