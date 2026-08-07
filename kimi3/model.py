@@ -275,6 +275,29 @@ class Kimi3ForCausalLM(nn.Module):
         if model_cfg.tie_embeddings:
             self.lm_head.weight = self.model.embed_tokens.weight
         self.mtp = MTPLayer(model_cfg) if model_cfg.mtp.enabled else None
+        self._apply_dtype(cfg)
+
+    def _apply_dtype(self, cfg: Kimi3Config | ModelConfig) -> None:
+        """Honour ``train.dtype`` so bf16/fp16 configs build that way.
+
+        Without this the model always builds in fp32.  bf16 roughly halves the
+        weight footprint (the reason a 999.8M rung fits a 16 GB GPU) and is ~4x
+        faster on matmul-bound forward/backward passes.  Only floating-point
+        parameters and buffers are cast: the Quantile-Balancing ``histogram``,
+        ``token_count`` and ``load`` buffers are integers and must keep their
+        exact counts.
+        """
+        if not isinstance(cfg, Kimi3Config):
+            return
+        dtype = getattr(cfg.train, "dtype", "float32")
+        if dtype == "float32":
+            return
+        dtype = getattr(torch, dtype)
+        for p in self.parameters():
+            p.data = p.data.to(dtype)
+        for buf in self.buffers():
+            if buf.is_floating_point():
+                buf.data = buf.data.to(dtype)
 
     # -- convenience ---------------------------------------------------------
 
@@ -368,7 +391,11 @@ class Kimi3ForCausalLM(nn.Module):
     ) -> Tensor:
         self.eval()
         device = input_ids.device
-        caches = self.init_caches(input_ids.shape[0], device=device, dtype=torch.float32)
+        # Caches must match the parameter dtype: KDA's ShortConv concatenates the
+        # cached window with the bf16 input, so an fp32 cache breaks conv1d.
+        caches = self.init_caches(
+            input_ids.shape[0], device=device, dtype=next(self.parameters()).dtype
+        )
         out = self(input_ids, caches=caches)
         tokens = input_ids
         for _ in range(max_new_tokens):

@@ -15,6 +15,7 @@ target/
 .env
 runs/
 *.pt
+training_data/
 
 # The reference paper. Redistribution rights on arXiv preprints vary and are
 # often not granted; cite arXiv:2607.24653 instead of vendoring the PDF.

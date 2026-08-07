@@ -15,8 +15,17 @@ import torch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+# Windows consoles default to the legacy cp1252 code page, which cannot encode
+# the box-drawing separators the demos print.  Reconfigure stdout to UTF-8 so
+# they render instead of raising UnicodeEncodeError.  Every demo imports this
+# module, so the fix applies to all of them.
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except (AttributeError, ValueError):
+    pass
+
 from kimi3.config import load_config  # noqa: E402
-from kimi3.data.tokenizer import ByteTokenizer  # noqa: E402
+from kimi3.data.tokenizer import ByteTokenizer, build_tokenizer  # noqa: E402
 from kimi3.model import Kimi3ForCausalLM  # noqa: E402
 
 #: Every checkpoint here was trained at sequence length 256.  The curriculum is
@@ -54,8 +63,15 @@ def resolve(name: str) -> Path | None:
     return None
 
 
-def load(name: str = "3000", *, device: str = "cpu"):
-    """Return ``(model, tokenizer)`` for a named checkpoint."""
+def load(name: str = "3000", *, device: str = "cpu", config: str | None = None):
+    """Return ``(model, tokenizer)`` for a named checkpoint.
+
+    Without ``config`` this is the nano demo path: every published checkpoint
+    here was trained at the nano shape, so the model is built from the nano
+    config and a 512-symbol tokenizer.  Pass ``config`` to load a checkpoint
+    trained at a different shape (e.g. ``configs/k3_nano.yaml``); the model and
+    tokenizer are then built to match that config instead.
+    """
     path = resolve(name)
     if path is None:
         available = ", ".join(k for k in CHECKPOINTS if resolve(k))
@@ -64,15 +80,21 @@ def load(name: str = "3000", *, device: str = "cpu"):
             f"  looked in: {', '.join(str(p) for p in CHECKPOINTS.get(name, []))}\n"
             f"  available: {available or '(none — see demos/README.md to train them)'}"
         )
-    model = Kimi3ForCausalLM(nano_config()).to(device)
+    if config is not None:
+        p = Path(config)
+        cfg = load_config(p if p.exists() else ROOT / config)
+        model = Kimi3ForCausalLM(cfg).to(device)
+    else:
+        model = Kimi3ForCausalLM(nano_config()).to(device)
     blob = torch.load(path, map_location=device, weights_only=False)
     # Published checkpoints are a bare state_dict; training checkpoints wrap the
-    # weights alongside optimizer state.  fp16 weights load into the fp32 model.
+    # weights alongside optimizer state.  load_state_dict casts on copy_, so an
+    # fp16 or bf16 checkpoint loads straight into the matching model dtype.
     state = blob["model"] if isinstance(blob, dict) and "model" in blob else blob
-    model.load_state_dict({k: v.float() if v.is_floating_point() else v
-                           for k, v in state.items()})
+    model.load_state_dict(state)
     model.eval()
-    return model, ByteTokenizer(512)
+    tok = build_tokenizer(cfg.train.data, cfg.model.vocab_size) if config is not None else ByteTokenizer(512)
+    return model, tok
 
 
 @torch.no_grad()

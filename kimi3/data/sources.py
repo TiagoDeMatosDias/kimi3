@@ -52,7 +52,7 @@ class TextDirectorySource:
         for pattern in self.patterns:
             for path in sorted(self.root.rglob(pattern)):
                 try:
-                    text = path.read_text(errors="replace")
+                    text = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue
                 if text.strip():
@@ -68,7 +68,7 @@ class JsonlSource:
         self.domain_key = domain_key
 
     def __iter__(self) -> Iterator[Document]:
-        with self.path.open() as fh:
+        with self.path.open(encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:

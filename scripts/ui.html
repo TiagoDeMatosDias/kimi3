@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kimi3 test bench</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px;
+         margin: 2rem auto; padding: 0 1rem; color: #1f2430; background: #fff; }
+  h1 { font-size: 1.15rem; margin: 0 0 .15rem; display: flex; align-items: center; gap: .5rem; }
+  .meta { font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+          font-size: .78rem; color: #6b7280; min-height: 1.2em; }
+  textarea { width: 100%; font: inherit; padding: .6rem; border: 1px solid #d1d5db;
+             border-radius: 8px; resize: vertical; }
+  #input  { min-height: 5rem; }
+  #output { min-height: 12rem; background: #fafafa; }
+  .controls { display: flex; flex-wrap: wrap; gap: .9rem; align-items: center;
+              margin: .6rem 0; }
+  .controls label { display: flex; align-items: center; gap: .35rem;
+                    font-size: .85rem; color: #374151; }
+  .controls input, .controls select { font: inherit; padding: .25rem .4rem;
+    border: 1px solid #d1d5db; border-radius: 6px; background: #fff; }
+  #temp { width: 5em; } #max { width: 5.5em; }
+  button { padding: .45rem 1.2rem; border: 0; border-radius: 8px;
+           background: #2563eb; color: #fff; font: inherit; cursor: pointer; }
+  button:hover { background: #1d4ed8; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .error { color: #b91c1c; }
+  .spinner { width: 14px; height: 14px; border: 2px solid #d1d5db;
+             border-top-color: #2563eb; border-radius: 50%;
+             animation: spin .7s linear infinite; display: none; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint { font-size: .8rem; color: #9ca3af; }
+</style>
+</head>
+<body>
+  <h1>kimi3 test bench <span class="spinner" id="spinner"></span></h1>
+  <div class="meta">model: <span id="model">connecting…</span></div>
+
+  <textarea id="input" spellcheck="false"
+    placeholder="Type a prompt and the model will continue it…">John looked at Sam and said, "</textarea>
+
+  <div class="controls">
+    <label>endpoint
+      <select id="endpoint">
+        <option value="chat">chat/completions</option>
+        <option value="completions">completions</option>
+        <option value="responses">responses</option>
+      </select>
+    </label>
+    <label>temp <input id="temp" type="number" value="0.8" step="0.05" min="0" max="2"></label>
+    <label>max tokens <input id="max" type="number" value="120" step="1" min="1"></label>
+    <button id="send">Send</button>
+    <span class="hint">Ctrl+Enter also sends</span>
+  </div>
+
+  <textarea id="output" readonly spellcheck="false"
+    placeholder="The model's continuation appears here…"></textarea>
+  <div class="meta" id="meta"></div>
+
+<script>
+  // Same-origin when served from the server; fall back to 127.0.0.1:8000 when
+  // this page is opened directly as a local file (CORS is enabled on the API).
+  const base = String(location.origin).startsWith("http")
+    ? location.origin : "http://127.0.0.1:8000";
+
+  const $ = id => document.getElementById(id);
+  const input = $("input"), output = $("output"), meta = $("meta"),
+        model = $("model"), spinner = $("spinner"), send = $("send"),
+        endpoint = $("endpoint"), temp = $("temp"), max = $("max");
+
+  async function showModel() {
+    try {
+      const res = await fetch(base + "/v1/models");
+      const j = await res.json();
+      model.textContent = j.data?.[0]?.id ?? "(none)";
+    } catch { model.textContent = "offline — is the server running?"; }
+  }
+  showModel();
+
+  function payload(ep, text) {
+    const common = { temperature: Number(temp.value) };
+    if (ep === "responses") {
+      return { ...common, max_output_tokens: Number(max.value), input: text };
+    }
+    if (ep === "chat") {
+      return { ...common, max_tokens: Number(max.value),
+               messages: [{ role: "user", content: text }] };
+    }
+    return { ...common, max_tokens: Number(max.value), prompt: text };
+  }
+
+  function urlFor(ep) {
+    return base + (ep === "chat" ? "/v1/chat/completions"
+                  : ep === "completions" ? "/v1/completions" : "/v1/responses");
+  }
+
+  function extract(ep, j) {
+    if (ep === "chat") return j.choices?.[0]?.message?.content ?? "";
+    if (ep === "completions") return j.choices?.[0]?.text ?? "";
+    return j.output_text ?? "";
+  }
+
+  async function run() {
+    const ep = endpoint.value;
+    const body = payload(ep, input.value);
+    send.disabled = true; spinner.style.display = "inline-block";
+    output.value = ""; output.classList.remove("error");
+    meta.textContent = "generating…";
+    try {
+      const res = await fetch(urlFor(ep), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error?.message || ("HTTP " + res.status));
+      output.value = extract(ep, j);
+      const u = j.usage || {};
+      const fin = j.choices?.[0]?.finish_reason ?? j.status ?? "";
+      meta.textContent = "usage — in " + (u.prompt_tokens ?? u.input_tokens ?? "?")
+        + ", out " + (u.completion_tokens ?? u.output_tokens ?? "?")
+        + (fin ? " · finish: " + fin : "");
+    } catch (e) {
+      meta.textContent = "";
+      output.value = "ERROR: " + e.message;
+      output.classList.add("error");
+    } finally {
+      send.disabled = false; spinner.style.display = "none";
+    }
+  }
+
+  send.addEventListener("click", run);
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); run(); }
+  });
+</script>
+</body>
+</html>

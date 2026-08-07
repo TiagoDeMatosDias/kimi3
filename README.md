@@ -53,6 +53,19 @@ python3 -m kimi3.train.pretrain --config configs/k3_nano.yaml --jsonl corpus.jso
 bash scripts/verify.sh
 ```
 
+## Common scripts
+
+```bash
+# Generate text from a checkpoint
+python demos/1_complete.py --config configs/k3_nano.yaml --checkpoint runs/nano/nano.pt --device cuda --prompt "John looked at Sam and said " --temperature 0.25 --n 60 --seed 7
+
+# Serve the model through an OpenAI-compatible API
+PYTHONIOENCODING=utf-8 python scripts/serve_openai.py --config configs/k3_nano.yaml --checkpoint runs/nano/nano.pt
+
+# Continue training from an existing checkpoint
+python scripts/continue_train.py --config configs/k3_nano.yaml --resume runs/nano/nano.pt --text-dir training_data/text --steps 1000 --out runs/nano/nano-1.pt
+```
+
 Five runnable demos are in `demos/`, including a trained 19.8M model generating
 Python and a side-by-side comparison of models trained on real versus synthetic
 data. See `demos/README.md`.
